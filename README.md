@@ -717,7 +717,7 @@ python -m alembic upgrade head
 
 ### SSL 证书
 
-**现状（已验证生效）**：`moyu.in`、`www.moyu.in`、`shi.show` 均使用 **`acme.sh` + DNS-01（阿里云 DNS API）** 自动续期，证书仍安装在 `/etc/letsencrypt/live/<域名>/`（供 Nginx 引用）。装完不用再管。
+**现状（已验证生效）**：`moyu.in`、`www.moyu.in`、`gaokao.moyu.in`、`trip.moyu.in`、`chat.slow.best`、`shi.show`、`www.shi.show` 均使用 **`acme.sh` + DNS-01（阿里云 DNS API）** 自动续期，证书仍安装在 `/etc/letsencrypt/live/<域名>/`（供 Nginx 引用）。装完不用再管。
 
 > ⚠️ **不要再用 Certbot / HTTP-01**。这台 ECS 装了阿里云云安全中心（Aegis/云盾），会拦截被判定为"可疑"的境外流量。Let's Encrypt 的验证节点大多在境外，请求命中拦截规则——**nginx access log 里能看到请求已被正确处理并返回 200**，但 Aegis 在更前面把响应换成 403 发给 Let's Encrypt，导致 `certbot --webroot`/`--standalone`/`--nginx` 在本机 curl 完全正常的情况下始终验证失败。同服务器上所有域名只要走 HTTP-01 都会一样被拦，所以统一改用 DNS-01。旧的 certbot 续期配置已挪到 `/etc/letsencrypt/renewal-disabled/`，`certbot renew` 不会再尝试它们。
 
@@ -740,30 +740,33 @@ export Ali_Secret="你的-AccessKey-Secret"
   --reloadcmd      "nginx -t && systemctl reload nginx"
 ```
 
-> ⚠️ **多账号踩坑（域名分属两个不同阿里云账号）**：`dns_ali` 插件把 `Ali_Key`/`Ali_Secret` 存在**全局共享**的 `~/.acme.sh/account.conf`，不是按域名分开的——同机多账号时，后签发的会覆盖前面的 AccessKey，几个月后自动续期会用错账号 key 静默失败。本机的账号归属：
+> ⚠️ **多账号踩坑（域名分属两个不同阿里云账号）**：`dns_ali` 插件把 `Ali_Key`/`Ali_Secret` 存在**全局共享**的 account.conf，不是按域名分开的——同机多账号时，后签发的会覆盖前面的 AccessKey，几个月后自动续期会用错账号 key 静默失败。解法是让两个账号各用一个独立配置目录（`--config-home`）。本机**实际生效**的归属如下：
 >
-> | 域名 | 阿里云账号 | 独立配置目录（`--config-home`） |
-> |------|-----------|--------------------------------|
-> | `moyu.in` / `www.moyu.in` / `chat.slow.best` | 阿里巴巴**国际站** | `/root/.acme.sh-intl` |
-> | `shi.show` / `www.shi.show` | 阿里云**中国站** | `/root/.acme.sh-cn` |
+> | 域名 | 阿里云账号 | 配置目录（`--config-home`） | 续期 cron |
+> |------|-----------|------------------------------|-----------|
+> | `moyu.in` / `www.moyu.in` / `gaokao.moyu.in` / `trip.moyu.in` / `chat.slow.best` | 阿里巴巴**国际站** | **默认 `~/.acme.sh`**（不加 `--config-home`） | 每天 18:12 |
+> | `shi.show` / `www.shi.show` | 阿里云**中国站** | `/root/.acme.sh-china` | 每天 18:13 |
 >
-> 解法：每个账号用各自的 `--config-home` 和对应账号的 AccessKey 签发，例如国际站的 `moyu.in`：
+> 国际站的域名先落地、数量也多，就直接留在默认目录 `~/.acme.sh`（AK 已存在 `~/.acme.sh/account.conf`）；后来加中国站的 `shi.show` 时，为避免它的中国站 AK 覆盖默认目录里的国际站 AK，把中国站单独隔离到 `/root/.acme.sh-china`。
 >
 > ```bash
-> mkdir -p /root/.acme.sh-intl
+> # 国际站再加子域（默认目录，不带 --config-home）：AK 一般已存，报缺 key 再 export
 > export Ali_Key="国际站-AccessKey-ID"; export Ali_Secret="国际站-AccessKey-Secret"
-> ~/.acme.sh/acme.sh --issue --dns dns_ali -d moyu.in -d www.moyu.in \
->   --server letsencrypt --dnssleep 30 --config-home /root/.acme.sh-intl
+> ~/.acme.sh/acme.sh --issue --dns dns_ali -d 新子域.moyu.in \
+>   --server letsencrypt --dnssleep 30
 >
-> # 中国站的 shi.show 换成中国站 AK + /root/.acme.sh-cn
+> # 中国站：务必带 --config-home，并换成中国站 AK
+> export Ali_Key="中国站-AccessKey-ID"; export Ali_Secret="中国站-AccessKey-Secret"
+> ~/.acme.sh/acme.sh --issue --dns dns_ali -d shi.show -d www.shi.show \
+>   --server letsencrypt --dnssleep 30 --config-home /root/.acme.sh-china
 > ```
 >
-> 并给 cron 加一条对应 `--config-home` 的独立续期任务，别指望默认那条 `acme.sh --cron` 覆盖所有账号。改完用 `~/.acme.sh/acme.sh --list --config-home /root/.acme.sh-intl` 和 `... --config-home /root/.acme.sh-cn` 分别确认每个账号下只有自己的域名。
+> 默认目录那条 `acme.sh --cron`（18:12）会自动覆盖所有国际站域名；中国站另有一条带 `--config-home /root/.acme.sh-china` 的 cron（18:13）。改完用 `~/.acme.sh/acme.sh --list` 和 `... --list --config-home /root/.acme.sh-china` 分别确认每个账号下只有自己的域名。
 
 **查看证书到期时间：**
 ```bash
-~/.acme.sh/acme.sh --list --config-home /root/.acme.sh-intl   # 国际站：moyu.in / chat.slow.best
-~/.acme.sh/acme.sh --list --config-home /root/.acme.sh-cn     # 中国站：shi.show
+~/.acme.sh/acme.sh --list                                       # 国际站（默认目录）：moyu.in / gaokao.moyu.in / trip.moyu.in / chat.slow.best
+~/.acme.sh/acme.sh --list --config-home /root/.acme.sh-china     # 中国站：shi.show / www.shi.show
 ```
 
 `acme.sh` 安装时会自己写一条 `acme.sh --cron` 的 crontab，到期前自动改 DNS TXT、自动续期、自动 reload nginx，无需手动去控制台粘贴 TXT 值。完整排查记录与另一域名（`gaokao.moyu.in`）的同类问题见 `../gaokao/README.md`。
